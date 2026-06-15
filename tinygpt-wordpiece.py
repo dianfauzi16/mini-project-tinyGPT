@@ -1,42 +1,49 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import random
+from tokenizers import Tokenizer
+from tokenizers.models import WordPiece
+from tokenizers.trainers import WordPieceTrainer
+from tokenizers.pre_tokenizers import Whitespace
 from transformer_blocks import Block
 
 print("Torch version:", torch.__version__)
 print("CUDA available:", torch.cuda.is_available())
 
-# ================= TOKENIZER (SENTENCEPIECE) =================
-import sentencepiece as spm
+device = 'cuda' if torch.cuda.is_available() else 'cpu'
 
-# Latih tokenizer BPE dengan vocab_size 40
-spm.SentencePieceTrainer.Train(
-    input="corpus.txt",
-    model_prefix="tokenizer",
-    vocab_size=800,
-    model_type="bpe"           # <--- GANTI MODEL TOKENISASI DI SINI
-)
+# ================= TOKENIZER (WORDPIECE) =================
+# WordPiece adalah algoritma sub-word buatan Google (dipakai di BERT)
+print("\nMelatih Tokenizer WordPiece...")
+tokenizer = Tokenizer(WordPiece(unk_token="[UNK]"))
+tokenizer.pre_tokenizer = Whitespace()
 
-sp = spm.SentencePieceProcessor()
-sp.load("tokenizer.model")
+# Melatih dengan vocab_size yang bisa kita atur
+trainer = WordPieceTrainer(vocab_size=800, special_tokens=["[UNK]", "[PAD]", "[CLS]", "[SEP]", "[MASK]"])
+tokenizer.train(files=["corpus-v2.txt"], trainer=trainer)
 
-with open("corpus.txt", "r", encoding="utf-8") as f:
+# Simpan model untuk kebutuhan di masa depan
+tokenizer.save("tokenizer-wordpiece.json")
+
+# Baca data corpus
+with open("corpus-v2.txt", "r", encoding="utf-8") as f:
     text = f.read()
 
-ids = sp.encode(text, out_type=int)
-data = torch.tensor(ids, dtype=torch.long)
+# Encode teks ke ID
+encoded = tokenizer.encode(text)
+ids = encoded.ids
+data = torch.tensor(ids, dtype=torch.long).to(device)
 
-vocab_size = sp.get_piece_size()
-print("Vocab size:", vocab_size)
+vocab_size = tokenizer.get_vocab_size()
+print("Vocab size (WordPiece):", vocab_size)
 
 # ================= HYPERPARAMETERS =================
-block_size = 32          # dari 6 -> 32 (melihat konteks lebih panjang)
-embedding_dim = 128      # dari 32 -> 128 (representasi lebih kaya)
-n_heads = 4              # dari 2 -> 4
-n_layers = 4             # dari 2 -> 4
-lr = 5e-4                # dari 1e-3 -> 5e-4 (belajar lebih hati-hati)
-epochs = 3000            # tambah epoch
+block_size = 32          
+embedding_dim = 128      
+n_heads = 4              
+n_layers = 4             
+lr = 5e-4                
+epochs = 3000            
 
 def get_batch(batch_size=16):
     ix = torch.randint(len(data) - block_size, (batch_size,))
@@ -69,6 +76,7 @@ class TinyGPT(nn.Module):
             loss = F.cross_entropy(logits.view(B*T, C), targets.view(B*T))
         return logits, loss
 
+    @torch.no_grad()
     def generate(self, idx, max_new_tokens):
         for _ in range(max_new_tokens):
             idx_cond = idx[:, -block_size:]
@@ -80,9 +88,10 @@ class TinyGPT(nn.Module):
         return idx
 
 # ================= TRAINING =================
-model = TinyGPT()
+model = TinyGPT().to(device)
 optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
 
+print("\nMemulai proses training...")
 for step in range(epochs):
     xb, yb = get_batch()
     logits, loss = model(xb, yb)
@@ -90,15 +99,21 @@ for step in range(epochs):
     loss.backward()
     optimizer.step()
     if step % 300 == 0:
-        print(f"Step {step}, loss={loss.item():.4f}")
+        print(f"Step {step:4d}, loss={loss.item():.4f}")
 
 # ================= GENERATION =================
-context = torch.tensor([sp.encode("Random Forest adalah")])
+context_text = "Random Forest adalah"
+context_ids = tokenizer.encode(context_text).ids
+if len(context_ids) == 0:
+    context_ids = [0] 
+
+context = torch.tensor([context_ids], dtype=torch.long, device=device)
 out = model.generate(context, max_new_tokens=200)
 generated_ids = out[0].tolist()
-generated_text = sp.decode(generated_ids)
+generated_text = tokenizer.decode(generated_ids)
 
 print("\n" + "="*50)
-print("HASIL GENERASI TEKS:")
+print("HASIL GENERASI TEKS (WORDPIECE):")
 print("="*50)
 print(generated_text)
+print("="*50)
